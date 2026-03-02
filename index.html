@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>TSTS Fast-Link Pro - Gate Hybrid</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Roboto+Condensed:wght@900&display=swap');
+        body { margin: 0; background: #000; color: #fff; font-family: 'Roboto Condensed', sans-serif; overflow: hidden; height: 100dvh; display: flex; flex-direction: column; box-sizing: border-box; padding: 5px 10px; }
+        #header { height: 15vh; display: flex; flex-direction: column; justify-content: center; align-items: center; position: relative; }
+        #ch_display { font-size: 15vw; color: #ff3b30; }
+        #speed_display { position: absolute; right: 10px; top: 10px; font-size: 5vw; color: #0f0; }
+        .grid-container { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(4, 1fr); gap: 6px; flex-grow: 1; margin-bottom: 5px; }
+        button { background: #1a1a1a; color: #fff; border: 2px solid #333; font-size: 8vw; border-radius: 10px; font-weight: bold; -webkit-tap-highlight-color: transparent; display: flex; align-items: center; justify-content: center; }
+        button:active { background: #ff3b30; border-color: #ff453a; }
+        #gps_info { font-family: monospace; font-size: 3vw; color: #0f0; opacity: 0.6; text-align: center; padding: 2px; height: 5vh; }
+    </style>
+</head>
+<body>
+
+    <div id="header">
+        <div id="speed_display">0 km/h</div>
+        <div id="ch_display">READY</div>
+    </div>
+
+    <div class="grid-container">
+        <button onclick="send(1)">1</button><button onclick="send(2)">2</button><button onclick="send(3)">3</button>
+        <button onclick="send(4)">4</button><button onclick="send(5)">5</button><button onclick="send(6)">6</button>
+        <button onclick="send(7)">7</button><button onclick="send(8)">8</button><button onclick="send(9)">9</button>
+        <button onclick="send(10)">10</button><button onclick="send(11)">11</button><button onclick="send(12)">12</button>
+    </div>
+
+    <div id="gps_info">LAT: --- / LNG: ---</div>
+
+    <script>
+    const firebaseConfig = {
+        apiKey: "AIzaSyBtxTh3mcQvqNBGzxU88H12ybeldt4JhQY",
+        databaseURL: "https://fuji-channel-7-default-rtdb.asia-southeast1.firebasedatabase.app",
+        projectId: "fuji-channel-7"
+    };
+    firebase.initializeApp(firebaseConfig);
+    const database = firebase.database();
+    const chRef = database.ref('currentCH');
+
+    // --- ゲート座標 (Delta 8の交差アルゴリズム用に最適化) ---
+    // A点とB点を結ぶ線が「ゲート」になります
+    const GATES = [
+        { id: 1,  p1: {lat: 35.368903, lng: 138.921884}, p2: {lat: 35.368677, lng: 138.922106} },
+        { id: 2,  p1: {lat: 35.372699, lng: 138.927649}, p2: {lat: 35.372447, lng: 138.927861} },
+        { id: 3,  p1: {lat: 35.373814, lng: 138.932830}, p2: {lat: 35.374051, lng: 138.932476} },
+        { id: 4,  p1: {lat: 35.369814, lng: 138.932195}, p2: {lat: 35.369963, lng: 138.931455} },
+        { id: 5,  p1: {lat: 35.368992, lng: 138.927777}, p2: {lat: 35.368927, lng: 138.927185} },
+        { id: 6,  p1: {lat: 35.365155, lng: 138.923600}, p2: {lat: 35.365431, lng: 138.923792} },
+        { id: 7,  p1: {lat: 35.367715, lng: 138.922624}, p2: {lat: 35.368043, lng: 138.923235} },
+        { id: 12, p1: {lat: 35.371250, lng: 138.926482}, p2: {lat: 35.371376, lng: 138.926336} }
+    ];
+
+    let lastPos = null;
+    let lastSentCH = -1;
+    let inPitMode = false;
+
+    // Firebase送信 (TVチャンネル番号 - 1 を送る)
+    function send(ch) {
+        if (ch === lastSentCH) return;
+        document.getElementById('ch_display').innerText = "CH " + ch;
+        if (navigator.vibrate) navigator.vibrate(50);
+        chRef.set(ch - 1); 
+        lastSentCH = ch;
+    }
+
+    // Delta 8から移植した交差判定ロジック
+    function checkGateHybrid(p1, p2, gate) {
+        const u_b = (gate.p2.lat - gate.p1.lat) * (p2.lng - p1.lng) - (gate.p2.lng - gate.p1.lng) * (p2.lat - p1.lat);
+        if (u_b === 0) return false;
+        const ua = ((gate.p2.lng - gate.p1.lng) * (p1.lat - gate.p1.lat) - (gate.p2.lat - gate.p1.lat) * (p1.lng - gate.p1.lng)) / u_b;
+        const ub = ((p2.lng - p1.lng) * (p1.lat - gate.p1.lat) - (p2.lat - p1.lat) * (p1.lng - gate.p1.lng)) / u_b;
+        return (ua >= 0 && ua <= 1 && ub >= 0 && ub <= 1);
+    }
+
+    navigator.geolocation.watchPosition(pos => {
+        const currentPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        const speed = pos.coords.speed ? pos.coords.speed * 3.6 : 0;
+        
+        document.getElementById('gps_info').innerText = `LAT: ${currentPos.lat.toFixed(6)} / LNG: ${currentPos.lng.toFixed(6)}`;
+        document.getElementById('speed_display').innerText = `${Math.round(speed)} km/h`;
+
+        if (lastPos) {
+            GATES.forEach(gate => {
+                if (checkGateHybrid(lastPos, currentPos, gate)) {
+                    if (gate.id === 12) {
+                        // ピット入口ゲート通過 + 120km/h以下の時のみ発動
+                        if (speed < 120) {
+                            send(12);
+                            inPitMode = true;
+                        }
+                    } else if (!inPitMode) {
+                        // ピットモード中でなければ本コースのゲートに反応
+                        send(gate.id);
+                    }
+                }
+            });
+        }
+
+        // ピットアウト復帰 (40km/h超かつピット出口付近を超えたら解除)
+        if (inPitMode && speed > 40 && currentPos.lat > 35.3725) {
+            inPitMode = false;
+            send(2); // 自動で車載映像に戻る
+        }
+
+        lastPos = currentPos;
+    }, err => console.error(err), { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 });
+    </script>
+</body>
+</html>
